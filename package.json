@@ -2,6 +2,15 @@
   "name": "starstruct",
   "type": "module",
   "devDependencies": {
-    "typescript": "^7.0.2"
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vite-plugin-dts": "^5.1.2",
+    "vitest": "^3.2.7"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest",
+    "bench": "vitest bench"
   }
 }
