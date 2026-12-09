@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import dts from "vite-plugin-dts";
+import pkg from "./package.json" with { type: "json" };
 
 export default defineConfig({
   plugins: [
@@ -24,5 +25,8 @@ export default defineConfig({
         },
       },
     },
+  },
+  define: {
+    __PACKAGE_VERSION__: JSON.stringify(pkg.version),
   },
 });

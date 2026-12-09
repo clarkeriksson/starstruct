@@ -1,4 +1,5 @@
 import { defineConfig } from "vitest/config";
+import pkg from "./package.json";
 
 export default defineConfig({
   test: {
@@ -11,5 +12,8 @@ export default defineConfig({
     benchmark: {
       include: ["benchmarks/**/*.bench.ts"],
     },
+  },
+  define: {
+    __PACKAGE_VERSION__: JSON.stringify(pkg.version),
   },
 });
