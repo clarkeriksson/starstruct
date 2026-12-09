@@ -1,10 +1,13 @@
-import { Pretty } from "./global";
-import { getGlobalState } from "./memory";
+import { getGlobalConfig } from "./config";
+import { Writable } from "./global";
+import { getHeap } from "./memory";
+import { Meta } from "./metadata";
 
 declare const PointerBrand: unique symbol;
 export type Pointer<T> = number & { readonly [PointerBrand]: T };
 
 export interface DataType<T> {
+  readonly id: number;
   readonly sizeof: number;
   readonly alignof: number;
   deref(ptr: Pointer<T>): T;
@@ -48,15 +51,20 @@ function createPrimitive<T>(
   read: (ptr: number) => T,
   write: (ptr: number, value: T) => void,
 ): DataType<T> {
-  return {
+  const dataType: Writable<DataType<T>> = {
+    id: -1,
     sizeof,
     alignof,
     deref: (ptr) => read(ptr),
     write: (ptr, val) => write(ptr, val),
   };
+  dataType.id = Meta.addDataType(dataType);
+  return dataType;
 }
 
-const { heap } = getGlobalState();
+const heap = getHeap();
+
+const { typeTagByteSize } = getGlobalConfig();
 
 export const num = {
   u8: createPrimitive<number>(
@@ -124,7 +132,8 @@ export const num = {
 export function utf8(capacity: number): DataType<string> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
-  return {
+  const dataType: Writable<DataType<string>> = {
+    id: -1,
     sizeof: capacity,
     alignof: 1,
     deref(ptr) {
@@ -138,13 +147,16 @@ export function utf8(capacity: number): DataType<string> {
       encoder.encodeInto(value, target);
     },
   };
+  dataType.id = Meta.addDataType(dataType);
+  return dataType;
 }
 
 export function array<T>(
   element: DataType<T>,
   capacity: number,
 ): ArrayDataType<T> {
-  return {
+  const dataType: Writable<ArrayDataType<T>> = {
+    id: -1,
     sizeof: element.sizeof * capacity,
     alignof: element.alignof,
     at(ptr, index) {
@@ -166,6 +178,8 @@ export function array<T>(
       }
     },
   };
+  dataType.id = Meta.addDataType(dataType);
+  return dataType;
 }
 
 function alignUp(offset: number, align: number): number {
@@ -199,7 +213,8 @@ export function product<Fields extends Record<string, DataType<any>>>(
     offset += fieldType.sizeof;
   }
 
-  return {
+  const dataType: Writable<ProductDataType<Fields>> = {
+    id: -1,
     sizeof: alignUp(offset, maxAlign),
     alignof: maxAlign,
     offsets,
@@ -222,6 +237,9 @@ export function product<Fields extends Record<string, DataType<any>>>(
       }
     },
   };
+
+  dataType.id = Meta.addDataType(dataType);
+  return dataType;
 }
 
 export type SumType<Variants extends Record<string, DataType<any>>> = {
@@ -251,7 +269,8 @@ export function sum<Variants extends Record<string, DataType<any>>>(
   const payloadOffset = alignUp(1, maxPayloadAlign);
   const totalSize = alignUp(payloadOffset + maxPayloadSize, maxPayloadAlign);
 
-  return {
+  const dataType: Writable<SumDataType<Variants>> = {
+    id: -1,
     sizeof: totalSize,
     alignof: maxPayloadAlign,
     readTag(ptr) {
@@ -278,262 +297,16 @@ export function sum<Variants extends Record<string, DataType<any>>>(
       );
     },
   };
+
+  dataType.id = Meta.addDataType(dataType);
+  return dataType;
 }
 
 export function sizeof(type: DataType<any>): number {
   return type.sizeof;
 }
 
-// import { Pretty } from "./global";
-// import { StructPointer, getGlobalState } from "./memory";
-
-// const TypeBrand: unique symbol = Symbol();
-
-// const NumericTypeBrand = Symbol();
-// const StringTypeBrand = Symbol();
-// const ArrayTypeBrand = Symbol();
-// const ProductTypeBrand = Symbol();
-// const SumTypeBrand = Symbol();
-
-// export interface StructTypeBase {
-//   readonly sizeof: number;
-// }
-
-// interface NumericType<
-//   T extends number | bigint = number | bigint,
-// > extends StructTypeBase {
-//   readonly [TypeBrand]: typeof NumericTypeBrand;
-// }
-
-// const Uint8: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 1,
-// };
-
-// const Uint16: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 2,
-// };
-
-// const Uint32: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 4,
-// };
-
-// const Uint64: NumericType<bigint> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 8,
-// };
-
-// const Int8: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 1,
-// };
-
-// const Int16: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 2,
-// };
-
-// const Int32: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 4,
-// };
-
-// const Int64: NumericType<bigint> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 8,
-// };
-
-// const Float32: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 4,
-// };
-
-// const Float64: NumericType<number> = {
-//   [TypeBrand]: NumericTypeBrand,
-//   sizeof: 8,
-// };
-
-// export const NumericType = {
-//   Uint8,
-//   Uint16,
-//   Uint32,
-//   Uint64,
-//   Int8,
-//   Int16,
-//   Int32,
-//   Int64,
-//   Float32,
-//   Float64,
-// } as const;
-
-// export interface ArrayType<
-//   Element extends StructTypeBase = StructTypeBase,
-// > extends StructTypeBase {
-//   readonly element: Element;
-//   readonly capacity: number;
-// }
-
-// class ArrayTypeImpl<
-//   Element extends StructTypeBase = StructTypeBase,
-// > implements ArrayType<Element> {
-//   readonly element: Element;
-//   readonly capacity: number;
-
-//   readonly sizeof: number;
-
-//   constructor(element: Element, capacity: number) {
-//     this.element = element;
-//     this.capacity = capacity;
-//     this.sizeof = element.sizeof * capacity;
-//   }
-// }
-
-// export function ArrayType<const T extends StructTypeBase = StructTypeBase>(
-//   element: T,
-//   capacity: number,
-// ): ArrayType<T> {
-//   return new ArrayTypeImpl(element, capacity);
-// }
-
-// interface Utf8StringType extends StructTypeBase {
-//   readonly capacity: number;
-// }
-
-// class Utf8StringTypeImpl implements Utf8StringType {
-//   private static readonly uint8SizeOf: number = NumericType.Uint8.sizeof;
-//   readonly capacity: number;
-
-//   readonly sizeof: number;
-
-//   constructor(capacity: number) {
-//     this.capacity = capacity;
-//     this.sizeof = Utf8StringTypeImpl.uint8SizeOf * capacity;
-//   }
-// }
-
-// export function Utf8StringType(capacity: number): Utf8StringType {
-//   return new Utf8StringTypeImpl(capacity);
-// }
-
-// interface Utf16StringType extends StructTypeBase {
-//   readonly capacity: number;
-// }
-
-// class Utf16StringTypeImpl implements Utf16StringType {
-//   private static readonly uint16SizeOf: number = NumericType.Uint16.sizeof;
-//   readonly capacity: number;
-
-//   readonly sizeof: number;
-
-//   constructor(capacity: number) {
-//     this.capacity = capacity;
-//     this.sizeof = Utf16StringTypeImpl.uint16SizeOf * capacity;
-//   }
-// }
-
-// export function Utf16StringType(capacity: number): Utf16StringType {
-//   return new Utf16StringTypeImpl(capacity);
-// }
-
-// interface ProductField {
-//   readonly key: string;
-//   readonly type: StructTypeBase;
-// }
-
-// interface ProductType<
-//   Fields extends readonly ProductField[] = readonly ProductField[],
-// > extends StructTypeBase {
-//   readonly fields: Fields;
-// }
-
-// class ProductTypeImpl<
-//   Fields extends readonly ProductField[] = readonly ProductField[],
-// > implements ProductType<Fields> {
-//   readonly fields: Fields;
-
-//   readonly sizeof: number;
-
-//   constructor(fields: Fields) {
-//     this.fields = fields;
-//     let size: number = 0;
-//     for (let i = 0; i < this.fields.length; i++) {
-//       const fieldType = this.fields[i].type;
-//       size += fieldType.sizeof;
-//     }
-//     this.sizeof = size;
-//   }
-// }
-
-// export function ProductType<
-//   const Fields extends readonly ProductField[] = readonly ProductField[],
-// >(fields: Fields): ProductType<Fields> {
-//   return new ProductTypeImpl(fields);
-// }
-
-// interface SumVariant {
-//   readonly tag: string;
-//   readonly type: StructTypeBase;
-// }
-
-// interface SumType<
-//   Variants extends readonly SumVariant[] = readonly SumVariant[],
-// > extends StructTypeBase {
-//   readonly variants: Variants;
-// }
-
-// class SumTypeImpl<
-//   Variants extends readonly SumVariant[] = readonly SumVariant[],
-// > implements SumType<Variants> {
-//   readonly variants: Variants;
-
-//   readonly sizeof: number;
-
-//   constructor(variants: Variants) {
-//     this.variants = variants;
-//     let largestVariantSize: number = 0;
-//     for (let i = 0; i < this.variants.length; i++) {
-//       const variantType = this.variants[i].type;
-//       const variantSize = variantType.sizeof;
-//       if (variantSize > largestVariantSize) largestVariantSize = variantSize;
-//     }
-//     largestVariantSize += 1;
-//     this.sizeof = largestVariantSize;
-//   }
-// }
-
-// export function SumType<
-//   const Variants extends readonly SumVariant[] = readonly SumVariant[],
-// >(variants: Variants): SumType<Variants> {
-//   return new SumTypeImpl(variants);
-// }
-
-// export function sizeof(type: StructTypeBase): number {
-//   return type.sizeof;
-// }
-
-// export type StructType =
-//   | NumericType
-//   | ArrayType
-//   | ProductType
-//   | SumType
-//   | Utf8StringType
-//   | Utf16StringType;
-
-// export type RuntimeStructType<T extends StructTypeBase> =
-//   T extends NumericType<infer NumType>
-//     ? NumType
-//     : T extends ArrayType<infer E>
-//       ? RuntimeStructType<E>[]
-//       : T extends Utf8StringType | Utf16StringType
-//         ? string
-//         : T extends ProductType<infer Fields>
-//           ? {
-//               -readonly [F in Fields[number] as F["key"]]: RuntimeStructType<
-//                 F["type"]
-//               >;
-//             }
-//           : T extends SumType<infer Variants>
-//             ? RuntimeStructType<Variants[number]["type"]>
-//             : never;
+export function deref<T>(ptr: Pointer<T>): T {
+  const type = Meta.getDataType(heap.view.getUint16(ptr));
+  return type!.deref((ptr + typeTagByteSize) as Pointer<any>);
+}

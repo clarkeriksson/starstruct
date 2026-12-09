@@ -1,3 +1,4 @@
+import { getGlobalConfig } from "./config";
 import { DataType, Infer, Pointer } from "./definition";
 
 function nextPowerOfTwo(value: number): number {
@@ -49,13 +50,8 @@ export class SlabHeap {
   }
 }
 
-interface StarStructGlobalState {
-  readonly heap: SlabHeap;
-  write<T extends DataType<any>>(type: T, value: Infer<T>): void;
-}
-
-const STATE_KEY = Symbol.for(
-  `@clark-eriksson/starstruct.internal-global-state.v${__PACKAGE_VERSION__}`,
+const HEAP_KEY = Symbol.for(
+  `@clark-eriksson/starstruct.internal-global-heap.v${__PACKAGE_VERSION__}`,
 );
 
 function getGlobalRoot(): Record<PropertyKey, unknown> {
@@ -68,22 +64,20 @@ function getGlobalRoot(): Record<PropertyKey, unknown> {
   return {};
 }
 
-export function getGlobalState(): StarStructGlobalState {
+export function getHeap(): SlabHeap {
   const root = getGlobalRoot();
-  let state = root[STATE_KEY] as StarStructGlobalState | undefined;
+  let heap = root[HEAP_KEY] as SlabHeap | undefined;
 
-  if (!state) {
-    state = {
-      heap: new SlabHeap(2 ** 16),
-      write(type, value) {},
-    };
-    Object.defineProperty(root, STATE_KEY, {
-      value: state,
+  if (!heap) {
+    const config = getGlobalConfig();
+    heap = new SlabHeap(config.maxHeapByteSize);
+    Object.defineProperty(root, HEAP_KEY, {
+      value: heap,
       enumerable: false,
       configurable: false,
       writable: false,
     });
   }
 
-  return state;
+  return heap;
 }
