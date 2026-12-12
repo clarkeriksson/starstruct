@@ -1,27 +1,46 @@
-import { getGlobalConfig } from "./config";
-import { Writable } from "./global";
+import { type Writable } from "./global";
 import { getHeap } from "./memory";
-import { Meta } from "./metadata";
+import { getDataType, addDataType } from "./metadata";
+import { type Pointer, unpackTypeId, offset, unpackOffset } from "./pointers";
+const heap = getHeap();
 
-declare const PointerBrand: unique symbol;
-export type Pointer<T> = number & { readonly [PointerBrand]: T };
+const alignUp = (offset: number, align: number): number =>
+  align <= 1 ? offset : (offset + align - 1) & ~(align - 1);
 
+export const sizeOf = (type: DataType<any>) => type.size;
+export const alignOf = (type: DataType<any>) => type.align;
+
+/**
+ * Represents a data structure that can be written to the global library heap.
+ *
+ * @param T - The type returned when dereferencing data of this struct type.
+ */
 export interface DataType<T> {
   readonly id: number;
-  readonly sizeof: number;
-  readonly alignof: number;
+  readonly size: number;
+  readonly align: number;
   deref(ptr: Pointer<T>): T;
   write(ptr: Pointer<T>, value: T): void;
 }
 
+/**
+ * Represents the type returned when dereferencing data of the given struct type.
+ *
+ * @param D - The struct type.
+ */
 export type Infer<D extends DataType<any>> =
   D extends DataType<infer T> ? T : never;
 
+/**
+ * Represents public options on defining a {@link DataType}.
+ */
 export interface StructOptions {
   readonly packed?: boolean;
 }
 
 export interface ArrayDataType<T> extends DataType<T[]> {
+  readonly element: DataType<T>;
+  readonly capacity: number;
   at(ptr: Pointer<T[]>, index: number): Pointer<T>;
 }
 
@@ -29,7 +48,8 @@ export interface ProductDataType<
   Fields extends Record<string, DataType<any>>,
 > extends DataType<{ [K in keyof Fields]: Infer<Fields[K]> }> {
   readonly offsets: { readonly [K in keyof Fields]: number };
-  ptrTo<K extends keyof Fields>(
+  readonly fields: { readonly [K in keyof Fields]: DataType<Fields[K]> };
+  to<K extends keyof Fields>(
     ptr: Pointer<{ [P in keyof Fields]: Infer<Fields[P]> }>,
     key: K,
   ): Pointer<Infer<Fields[K]>>;
@@ -38,6 +58,7 @@ export interface ProductDataType<
 export interface SumDataType<
   Variants extends Record<string, DataType<any>>,
 > extends DataType<SumType<Variants>> {
+  readonly variants: { readonly [K in keyof Variants]: DataType<Variants[K]> };
   readTag(ptr: Pointer<SumType<Variants>>): keyof Variants;
   payloadPtr<K extends keyof Variants>(
     ptr: Pointer<SumType<Variants>>,
@@ -53,18 +74,14 @@ function createPrimitive<T>(
 ): DataType<T> {
   const dataType: Writable<DataType<T>> = {
     id: -1,
-    sizeof,
-    alignof,
+    size: sizeof,
+    align: alignof,
     deref: (ptr) => read(ptr),
     write: (ptr, val) => write(ptr, val),
   };
-  dataType.id = Meta.addDataType(dataType);
+  dataType.id = addDataType(dataType);
   return dataType;
 }
-
-const heap = getHeap();
-
-const { typeTagByteSize } = getGlobalConfig();
 
 export const num = {
   u8: createPrimitive<number>(
@@ -134,8 +151,8 @@ export function utf8(capacity: number): DataType<string> {
   const decoder = new TextDecoder();
   const dataType: Writable<DataType<string>> = {
     id: -1,
-    sizeof: capacity,
-    alignof: 1,
+    size: capacity,
+    align: 1,
     deref(ptr) {
       const bytes = new Uint8Array(heap.buffer, ptr, capacity);
       const end = bytes.indexOf(0);
@@ -147,7 +164,7 @@ export function utf8(capacity: number): DataType<string> {
       encoder.encodeInto(value, target);
     },
   };
-  dataType.id = Meta.addDataType(dataType);
+  dataType.id = addDataType(dataType);
   return dataType;
 }
 
@@ -157,33 +174,68 @@ export function array<T>(
 ): ArrayDataType<T> {
   const dataType: Writable<ArrayDataType<T>> = {
     id: -1,
-    sizeof: element.sizeof * capacity,
-    alignof: element.alignof,
+    element,
+    size: element.size * capacity,
+    align: element.align,
+    capacity,
     at(ptr, index) {
       if (index < 0 || index >= capacity) {
         throw new RangeError(`Index ${index} is out of bounds.`);
       }
-      return (ptr + index * element.sizeof) as Pointer<T>;
+      return (ptr + index * element.size) as Pointer<T>;
     },
     deref(ptr) {
       const out = new Array<T>(capacity);
       for (let i = 0; i < capacity; i++) {
-        out[i] = element.deref((ptr + i * element.sizeof) as Pointer<T>);
+        out[i] = element.deref((ptr + i * element.size) as Pointer<T>);
       }
       return out;
     },
     write(ptr, value) {
       for (let i = 0; i < capacity; i++) {
-        element.write((ptr + i * element.sizeof) as Pointer<T>, value[i]);
+        element.write((ptr + i * element.size) as Pointer<T>, value[i]);
       }
     },
   };
-  dataType.id = Meta.addDataType(dataType);
+  dataType.id = addDataType(dataType);
   return dataType;
 }
 
-function alignUp(offset: number, align: number): number {
-  return align <= 1 ? offset : (offset + align - 1) & ~(align - 1);
+export function iterate<const T, const U>(
+  ptr: Pointer<T[]>,
+  ptrFn: (value: Pointer<T>) => Pointer<U>,
+  fn: (value: U) => void,
+): void {
+  const type = getDataType(unpackTypeId(ptr)) as ArrayDataType<T>;
+  const cap = type.capacity;
+  const size = type.size;
+  const first = ptrFn(at(ptr, 0));
+  fn(deref(first));
+  const firstOff = unpackOffset(first);
+  for (let i = 1; i < cap; i++) {
+    const val = deref((firstOff + i * size) as Pointer<U>);
+    fn(val);
+  }
+}
+
+export function to<
+  const P extends Record<string, unknown>,
+  const K extends keyof P,
+>(ptr: Pointer<P>, key: K): Pointer<P[K]> {
+  const dataType: ProductDataType<{ [Key in keyof P]: DataType<P[Key]> }> =
+    getDataType(unpackTypeId(ptr)) as any;
+  const keyType = dataType.fields[key];
+  const keyOffset = dataType.offsets[key];
+  return offset(ptr, keyOffset, keyType.id);
+}
+
+export function at<const E extends unknown>(
+  ptr: Pointer<E[]>,
+  index: number,
+): Pointer<E> {
+  const dataType: ArrayDataType<E> = getDataType(unpackTypeId(ptr)) as any;
+  const elementType = dataType.element;
+  return offset(ptr, elementType.size * index, elementType.id);
 }
 
 export function product<Fields extends Record<string, DataType<any>>>(
@@ -204,21 +256,22 @@ export function product<Fields extends Record<string, DataType<any>>>(
 
   for (const key of Object.keys(fields) as Array<keyof Fields>) {
     const fieldType = fields[key];
-    const fieldAlign = packed ? 1 : fieldType.alignof;
+    const fieldAlign = packed ? 1 : fieldType.align;
     maxAlign = Math.max(maxAlign, fieldAlign);
     offset = alignUp(offset, fieldAlign);
     offsets[key] = offset;
 
     layout.push({ key, offset, type: fieldType });
-    offset += fieldType.sizeof;
+    offset += fieldType.size;
   }
 
   const dataType: Writable<ProductDataType<Fields>> = {
     id: -1,
-    sizeof: alignUp(offset, maxAlign),
-    alignof: maxAlign,
+    fields,
+    size: alignUp(offset, maxAlign),
+    align: maxAlign,
     offsets,
-    ptrTo(ptr, key) {
+    to(ptr, key) {
       return (ptr + offsets[key]) as Pointer<any>;
     },
     deref(ptr) {
@@ -238,7 +291,7 @@ export function product<Fields extends Record<string, DataType<any>>>(
     },
   };
 
-  dataType.id = Meta.addDataType(dataType);
+  dataType.id = addDataType(dataType);
   return dataType;
 }
 
@@ -259,9 +312,9 @@ export function sum<Variants extends Record<string, DataType<any>>>(
   tags.forEach((tag, index) => {
     tagToIndex.set(tag, index);
     const v = variants[tag];
-    maxPayloadSize = Math.max(maxPayloadSize, v.sizeof);
+    maxPayloadSize = Math.max(maxPayloadSize, v.size);
     if (!packed) {
-      maxPayloadAlign = Math.max(maxPayloadAlign, v.alignof);
+      maxPayloadAlign = Math.max(maxPayloadAlign, v.align);
     }
   });
 
@@ -271,8 +324,9 @@ export function sum<Variants extends Record<string, DataType<any>>>(
 
   const dataType: Writable<SumDataType<Variants>> = {
     id: -1,
-    sizeof: totalSize,
-    alignof: maxPayloadAlign,
+    variants,
+    size: totalSize,
+    align: maxPayloadAlign,
     readTag(ptr) {
       return tags[heap.view.getUint8(ptr)];
     },
@@ -298,15 +352,22 @@ export function sum<Variants extends Record<string, DataType<any>>>(
     },
   };
 
-  dataType.id = Meta.addDataType(dataType);
+  dataType.id = addDataType(dataType);
   return dataType;
 }
 
-export function sizeof(type: DataType<any>): number {
-  return type.sizeof;
+export function deref<T>(ptr: Pointer<T>): T {
+  const type = getDataType(unpackTypeId(ptr));
+  return type!.deref(unpackOffset(ptr) as Pointer<any>);
 }
 
-export function deref<T>(ptr: Pointer<T>): T {
-  const type = Meta.getDataType(heap.view.getUint16(ptr));
-  return type!.deref((ptr + typeTagByteSize) as Pointer<any>);
+export function write<T>(ptr: Pointer<T>, value: T): void {
+  const type = getDataType(unpackTypeId(ptr));
+  return type!.write(unpackOffset(ptr) as Pointer<any>, value);
 }
+
+export const alloc: (typeof heap)["alloc"] = heap.alloc.bind(heap);
+export const free = (ptr: Pointer<any>) => {
+  const type = getDataType(unpackTypeId(ptr))!;
+  heap.free(type, ptr);
+};

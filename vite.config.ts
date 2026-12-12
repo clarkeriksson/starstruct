@@ -28,5 +28,6 @@ export default defineConfig({
   },
   define: {
     __PACKAGE_VERSION__: JSON.stringify(pkg.version),
+    __PACKAGE_NAME__: JSON.stringify(pkg.name),
   },
 });
